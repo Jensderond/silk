@@ -144,6 +144,10 @@ silk --help                     # all subcommands; `silk <command> --help` for o
 - *Nothing happens / hotkeys don't work*: check the menu bar item. A warning triangle means the
   Accessibility permission is missing — after rebuilding an ad-hoc signed app macOS silently
   invalidates it; remove Silk from the Accessibility list and add it again.
+- *"macOS isn't sharing window information"* (also a warning triangle): every app answers as if the
+  screen were locked, so Silk sees no windows. It can happen after macOS's window server crashes;
+  restarting Silk doesn't help. Lock and unlock the screen, and if that isn't enough restart the Mac.
+  Silk retries every 2 seconds meanwhile.
 - *Latency questions*: run `SILK_TRACE=1 /Applications/Silk.app/Contents/MacOS/Silk` from a terminal
   (quit Silk first) to log every platform event and layout flush with millisecond timestamps.
 - *Config errors* open a window listing every problem with its key path; Silk keeps the last good

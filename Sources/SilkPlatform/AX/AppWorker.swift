@@ -7,6 +7,8 @@ struct AppWorkerEnvironment {
     let directory: WindowDirectory
     let writer: FrameWriter
     let screenLock: ScreenLockState
+    /// Tells the service when an app's ``WindowAccess`` changes (called on the worker thread).
+    var reportWindowAccess: (pid_t, WindowAccess) -> Void = { _, _ in }
     /// Posts an event towards the engine (the service hops to main).
     let emit: (PlatformEvent) -> Void
 }
@@ -44,6 +46,7 @@ final class AppWorker: FrameWriteTarget {
     var windows: [UInt32: TrackedWindow] = [:]
     var trackingCounter = 0
     var hasFailedReads = false
+    var windowAccess = WindowAccess.unknown
     var focusedWindowID: UInt32?
     var manipulatedWindowID: UInt32?
     var reconcileTimer: CFRunLoopTimer?

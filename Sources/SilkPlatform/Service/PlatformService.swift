@@ -10,6 +10,8 @@ public final class PlatformService {
     static let monitorDebounce: TimeInterval = 0.75
     static let enumerationTimeout: TimeInterval = 2
     static let lockScreenBundleId = "com.apple.loginwindow"
+    /// Around a lock or unlock apps withhold their windows for a moment; that isn't worth a report.
+    static let windowAccessGrace: TimeInterval = 5
 
     /// Thread-safe frame writer (latest-wins per window, epoch-checked).
     public let writer: FrameWriter
@@ -30,13 +32,22 @@ public final class PlatformService {
     private var observerTokens: [(NotificationCenter, NSObjectProtocol)] = []
     private var mouseUpMonitor: Any?
     private var monitorDebounce: DispatchWorkItem?
+    private var windowAccess = WindowAccessSummary()
+    private var isWindowAccessBlockReported = false
+    private var windowAccessReport: DispatchWorkItem?
+    private let windowAccessGrace: TimeInterval
 
     public convenience init(focusBackend: FocusBackend = .appKit) {
         self.init(focusBackend: focusBackend, isProcessAlive: AppExitWatch.processExists)
     }
 
-    /// `isProcessAlive` is a test seam for reaping apps that exited unnoticed.
-    init(focusBackend: FocusBackend, isProcessAlive: @escaping (pid_t) -> Bool) {
+    /// `isProcessAlive` is a test seam for reaping apps that exited unnoticed, `windowAccessGrace`
+    /// one for not waiting that long.
+    init(
+        focusBackend: FocusBackend, windowAccessGrace: TimeInterval = PlatformService.windowAccessGrace,
+        isProcessAlive: @escaping (pid_t) -> Bool
+    ) {
+        self.windowAccessGrace = windowAccessGrace
         let directory = WindowDirectory()
         self.directory = directory
         self.focusBackend = focusBackend
@@ -73,6 +84,7 @@ public final class PlatformService {
         if let mouseUpMonitor { NSEvent.removeMonitor(mouseUpMonitor) }
         mouseUpMonitor = nil
         monitorDebounce?.cancel()
+        windowAccessReport?.cancel()
         activationPolicyObservations = [:]
         exitWatch.unwatchAll()
         for worker in workers.values { worker.stop(emitDestroyed: false) }
@@ -242,9 +254,15 @@ public final class PlatformService {
     func startWorker(
         _ app: NSRunningApplication, pid: pid_t? = nil, initialEnumeration: (([WindowSnapshot]) -> Void)? = nil
     ) -> AppWorker {
-        let environment = AppWorkerEnvironment(directory: directory, writer: writer, screenLock: screenLock) { [weak self] event in
-            DispatchQueue.main.async { self?.deliver(event) }
-        }
+        let environment = AppWorkerEnvironment(
+            directory: directory, writer: writer, screenLock: screenLock,
+            reportWindowAccess: { [weak self] pid, access in
+                DispatchQueue.main.async { self?.windowAccessChanged(pid, access) }
+            },
+            emit: { [weak self] event in
+                DispatchQueue.main.async { self?.deliver(event) }
+            }
+        )
         let worker = AppWorker(app: app, pid: pid, environment: environment, initialEnumeration: initialEnumeration)
         workers[worker.pid] = worker
         exitWatch.watch(worker.pid)
@@ -265,6 +283,42 @@ public final class PlatformService {
     /// Backstop for a missed exit: terminates the apps whose process is gone.
     func reapExitedApps() {
         exitWatch.reap(Array(workers.keys) + Array(activationPolicyObservations.keys))
+    }
+
+    // MARK: - Window access
+
+    func windowAccessChanged(_ pid: pid_t, _ access: WindowAccess) {
+        // A stopped worker's last report can arrive after its app was removed.
+        guard workers[pid] != nil else { return }
+        let hadWithheld = windowAccess.hasWithheld
+        windowAccess.update(pid, access)
+        // What the other apps last answered may predate the change: ask them again.
+        if !hadWithheld && windowAccess.hasWithheld { reconcileAll() }
+        evaluateWindowAccess()
+    }
+
+    /// Reports a block that lasts, and its end right away. Behind the lock screen it is normal.
+    func evaluateWindowAccess() {
+        guard windowAccess.isBlocked && !screenLock.isLocked else {
+            windowAccessReport?.cancel()
+            windowAccessReport = nil
+            if isWindowAccessBlockReported {
+                isWindowAccessBlockReported = false
+                platformLog.notice("macOS shares windows again")
+                deliver(.windowAccessBlocked(false))
+            }
+            return
+        }
+        guard !isWindowAccessBlockReported, windowAccessReport == nil else { return }
+        let report = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            windowAccessReport = nil
+            isWindowAccessBlockReported = true
+            platformLog.error("macOS withholds the windows of every app")
+            deliver(.windowAccessBlocked(true))
+        }
+        windowAccessReport = report
+        DispatchQueue.main.asyncAfter(deadline: .now() + windowAccessGrace, execute: report)
     }
 
     // MARK: - System observation
@@ -321,12 +375,14 @@ public final class PlatformService {
         let distributed = DistributedNotificationCenter.default()
         let locked = distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             self?.screenLock.isLocked = true
+            self?.evaluateWindowAccess()
             self?.deliver(.screenLocked)
         }
         let unlocked = distributed.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             self?.screenLock.isLocked = false
             self?.deliver(.screenUnlocked)
             self?.reconcileAll()
+            self?.evaluateWindowAccess()
         }
         let screens = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -363,6 +419,8 @@ public final class PlatformService {
     private func appTerminated(_ pid: pid_t, reason: String) {
         exitWatch.unwatch(pid)
         activationPolicyObservations[pid] = nil
+        windowAccess.remove(pid)
+        evaluateWindowAccess()
         guard let worker = workers.removeValue(forKey: pid) else {
             deliver(.appTerminated(pid))
             return

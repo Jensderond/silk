@@ -95,6 +95,16 @@ struct ScreenLockDestroyTests {
         #expect(await harness.deferredReason(2) == .some(nil))
     }
 
+    /// The lock-screen state without the lock (``WindowAccess``) is no proof either.
+    @Test func destroyedNotificationWhileWindowsAreWithheldIsDeferred() async {
+        let harness = WorkerHarness(locked: false)
+        await harness.track(7)
+        await harness.run { $0.updateWindowAccess(.withheld) }
+        await harness.notifyDestroyed(7)
+        #expect(harness.destroyed.isEmpty)
+        #expect(await harness.deferredReason(7) == .some("kAXUIElementDestroyed notification"))
+    }
+
     @Test func appTerminationStillDestroysWhileLocked() async {
         let harness = WorkerHarness(locked: true)
         await harness.track(3)

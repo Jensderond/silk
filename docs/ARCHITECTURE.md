@@ -64,6 +64,11 @@ Rules:
   While the screen is locked neither counts: the window is flagged and re-checked with
   `kAXRole` by the first reconciliation after unlock, so only app termination destroys
   windows while locked. Every destroy is logged (`silk.platform`) with the path that fired.
+* **Withheld windows.** A session can get stuck in the lock-screen state without being locked
+  (seen after a WindowServer crash): `kAXWindows` lists the application element instead of
+  windows. A worker that sees this (`WindowAccess`) leaves its tracked windows alone, as while
+  locked, and retries every 2 s. When some app does it, none lists a real window and it lasts
+  5 s, `windowAccessBlocked` puts a warning in the menu bar and explains it in a window once.
 * **App termination** does not rely on `didTerminateApplicationNotification`: macOS never
   posts it for some apps (quitting Find My), and their windows stayed tracked until restart.
   Every tracked pid also has a kqueue exit source (`AppExitWatch`), and reconciliation, app
@@ -136,6 +141,7 @@ public enum PlatformEvent: Sendable {
     case appHidden(pid_t), appUnhidden(pid_t)
     case monitorsChanged([MonitorInfo])                           // debounced ~750 ms
     case activeSpaceChanged, willSleep, didWake, screenLocked, screenUnlocked
+    case windowAccessBlocked(Bool)                                // stuck in the lock-screen state
     case leftMouseUp(CGPoint)
 }
 public final class PlatformService {

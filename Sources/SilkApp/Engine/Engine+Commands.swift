@@ -112,6 +112,7 @@ extension Engine: StatusBarActions {
         state.workspaces = workspaces
         state.configHasProblems = hasConfigProblems
         state.secureInputActive = platform.isSecureInputEnabled
+        state.windowAccessBlocked = isWindowAccessBlocked
         state.update = updateChecker.available
         state.updateIsReady = state.update.map(updateInstaller.isStaged) ?? false
         statusBar.update(state)
@@ -267,6 +268,37 @@ extension Engine: StatusBarActions {
     /// The permission was turned off: show it in the menu bar right away.
     func accessibilityRevoked() {
         updateStatusBar()
+    }
+
+    /// Without windows Silk looks broken for no visible reason, so the explanation opens by itself
+    /// the first time; after that the menu bar shows it.
+    func windowAccessChanged(isBlocked: Bool) {
+        isWindowAccessBlocked = isBlocked
+        updateStatusBar()
+        if !isBlocked {
+            windowAccessWindow.close()
+        } else if !hasShownWindowAccessHelp {
+            statusBarShowWindowAccessHelp()
+        }
+    }
+
+    func statusBarShowWindowAccessHelp() {
+        hasShownWindowAccessHelp = true
+        windowAccessWindow.show(
+            title: "Silk",
+            heading: "macOS isn't sharing window information",
+            body: """
+                Apps are running, but macOS tells Silk nothing about their windows, as if the screen \
+                were locked. Silk can't arrange windows until that changes. This can happen after \
+                macOS's window server crashes, and restarting Silk doesn't help.
+
+                1. Lock the screen (Control-Command-Q) and unlock it again.
+                2. If this message stays, restart your Mac.
+
+                Silk keeps checking and carries on by itself once windows are available again.
+                """,
+            buttons: [.init(title: "OK", isDefault: true) { [weak self] in self?.windowAccessWindow.close() }]
+        )
     }
 
     func statusBarQuit() {

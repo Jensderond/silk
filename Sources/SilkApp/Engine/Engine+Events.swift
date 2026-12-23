@@ -106,6 +106,9 @@ extension Engine {
                 return
             case .screenUnlocked:
                 isScreenLocked = false
+            case .windowAccessBlocked(let isBlocked):
+                windowAccessChanged(isBlocked: isBlocked)
+                return
             case .leftMouseUp(let point):
                 let deferred = detectionsDeferredUntilMouseUp.values.sorted { $0.id < $1.id }
                 detectionsDeferredUntilMouseUp = [:]

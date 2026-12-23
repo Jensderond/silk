@@ -47,6 +47,10 @@ final class Engine {
     var detectionsDeferredUntilMouseUp: [UInt32: WindowSnapshot] = [:]
     var hotkeyDescriptors: [UInt32: String] = [:]
     var isScreenLocked = false
+    /// macOS withholds every app's windows (``PlatformEvent/windowAccessBlocked(_:)``).
+    var isWindowAccessBlocked = false
+    let windowAccessWindow = MessageWindow()
+    var hasShownWindowAccessHelp = false
     var isStarted = false
     private var isShutDown = false
     private var flushScheduled = false

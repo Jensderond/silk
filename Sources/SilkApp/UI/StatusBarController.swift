@@ -27,6 +27,8 @@ struct MenuBarState: Equatable {
     var workspaces: [Workspace] = []
     var configHasProblems = false
     var secureInputActive = false
+    /// macOS withholds every app's windows, so there is nothing to manage.
+    var windowAccessBlocked = false
     /// A newer GitHub release than the running build.
     var update: UpdateChecker.Release?
     /// `update` is downloaded and verified: the menu offers to restart into it.
@@ -43,6 +45,7 @@ protocol StatusBarActions: AnyObject {
     func statusBarOpenConfig()
     func statusBarShowConfigProblems()
     func statusBarRequestAccessibility()
+    func statusBarShowWindowAccessHelp()
     func statusBarOpenUpdate()
     func statusBarInstallUpdate()
     func statusBarCheckForUpdates()
@@ -80,7 +83,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         guard newState != state else { return }
         let labelChanged = newState.status != state.status || newState.mode != state.mode || newState.text != state.text
             || newState.visibleWorkspaces != state.visibleWorkspaces || newState.secureInputActive != state.secureInputActive
-            || newState.update != state.update
+            || newState.update != state.update || newState.windowAccessBlocked != state.windowAccessBlocked
         state = newState
         if labelChanged { render() }
     }
@@ -90,7 +93,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func render() {
         guard let button = item.button else { return }
         let contentWidth: CGFloat
-        if style == .text, state.status == .running, !state.text.isEmpty {
+        if style == .text, state.status == .running, !state.windowAccessBlocked, !state.text.isEmpty {
             button.image = state.secureInputActive ? StatusBarLabel.lockImage : nil
             button.imagePosition = .imageLeading
             let title = NSMutableAttributedString(
@@ -140,6 +143,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         switch state.status {
             case .needsAccessibility: return "Silk needs Accessibility permission"
             case .disabled: return "Silk is disabled"
+            case .running where state.windowAccessBlocked: return "Silk can't see any windows: macOS isn't sharing them"
             case .running:
                 let names = state.visibleWorkspaces.map(\.name).joined(separator: ", ")
                 return state.mode.map { "Silk — mode \($0) — \(names)" } ?? "Silk — \(names)"
@@ -165,6 +169,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             case .needsAccessibility:
                 menu.addItem(actionItem("Grant Accessibility Permission…", #selector(requestAccessibility)))
             case .running, .disabled:
+                if state.windowAccessBlocked {
+                    let blocked = actionItem("macOS Isn't Sharing Window Information…", #selector(showWindowAccessHelp))
+                    blocked.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)
+                    menu.addItem(blocked)
+                    menu.addItem(.separator())
+                }
                 if state.configHasProblems {
                     let problems = actionItem("Config contains problems…", #selector(showConfigProblems))
                     problems.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)
@@ -233,6 +243,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func reloadConfig() { actions?.statusBarReloadConfig() }
     @objc private func showConfigProblems() { actions?.statusBarShowConfigProblems() }
     @objc private func requestAccessibility() { actions?.statusBarRequestAccessibility() }
+    @objc private func showWindowAccessHelp() { actions?.statusBarShowWindowAccessHelp() }
     @objc private func openUpdate() { actions?.statusBarOpenUpdate() }
     @objc private func installUpdate() { actions?.statusBarInstallUpdate() }
     @objc private func checkForUpdates() { actions?.statusBarCheckForUpdates() }
@@ -255,6 +266,7 @@ enum StatusBarLabel {
         switch state.status {
             case .needsAccessibility: return symbol("exclamationmark.triangle.fill")
             case .disabled: return symbol("pause.circle.fill")
+            case .running where state.windowAccessBlocked: return symbol("exclamationmark.triangle.fill")
             case .running: break
         }
         var parts: [NSImage] = []

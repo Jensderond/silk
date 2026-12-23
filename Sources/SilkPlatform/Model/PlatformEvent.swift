@@ -56,6 +56,9 @@ public enum PlatformEvent: Sendable, Equatable {
     case didWake
     case screenLocked
     case screenUnlocked
+    /// macOS withholds every app's windows although the screen isn't locked (true), or shares them
+    /// again (false); see ``WindowAccess``. Only sent once it has lasted ``PlatformService/windowAccessGrace``.
+    case windowAccessBlocked(Bool)
     /// Global left-mouse-up, top-left global coordinates.
     case leftMouseUp(CGPoint)
 }

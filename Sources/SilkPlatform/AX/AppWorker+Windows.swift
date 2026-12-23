@@ -131,9 +131,10 @@ extension AppWorker {
     /// ``ScreenLockState``), so the window is only flagged; the first reconciliation after unlock
     /// re-checks it (``revalidateDeferredDestroys(isGone:)``). Real closes still go: a window closed
     /// before the lock was destroyed then, one closed during it is still invalid after unlock.
+    /// The same goes for while the app's windows are withheld (``WindowAccess``).
     func windowInvalidated(_ id: UInt32, reason: String) {
         guard let window = windows[id] else { return }
-        guard environment.screenLock.isLocked else { return windowGone(id, reason: reason) }
+        guard environment.screenLock.isLocked || windowAccess == .withheld else { return windowGone(id, reason: reason) }
         if window.deferredDestroyReason == nil {
             platformLog.notice("window \(id) [\(self.appLabel, privacy: .public)] looks destroyed while locked (\(reason, privacy: .public)); re-checking on unlock")
             window.deferredDestroyReason = reason
@@ -161,6 +162,7 @@ extension AppWorker {
         guard !environment.screenLock.isLocked else { return }
         let id = element.windowID
         reconcile(including: element)
+        guard windowAccess != .withheld else { return }
         focusedWindowID = id
         if let id { confirmFocusVerification(id) }
         environment.emit(.focusedWindowChanged(pid: pid, window: id))
@@ -225,7 +227,6 @@ extension AppWorker {
     @discardableResult
     func reconcile(discoveredByReconcile: Bool = true, collect: Bool = false, including candidate: AXUIElement? = nil) -> [WindowSnapshot] {
         guard isRegistered, let observer, !environment.screenLock.isLocked else { return [] }
-        revalidateDeferredDestroys()
         let (error, elements) = appElement.elements(kAXWindowsAttribute)
         guard error == .success || error == .noValue else {
             hasFailedReads = true
@@ -234,6 +235,13 @@ extension AppWorker {
         }
         hasFailedReads = false
         let listed = elements.compactMap { element in element.windowID.map { (element, $0) } }
+        updateWindowAccess(WindowAccess(listed: elements, realWindows: listed.count, app: appElement))
+        guard windowAccess != .withheld else {
+            // Like behind the lock screen, the answers say nothing about the tracked windows.
+            updateReconcileTimer()
+            return []
+        }
+        revalidateDeferredDestroys()
         let present = Set(listed.map(\.1))
         // Only when a visible window left can an arriving one be a tab taking its place; then
         // arrivals and departures are held back until the pass has seen them all.
@@ -317,6 +325,15 @@ extension AppWorker {
         }
         updateReconcileTimer()
         return collected
+    }
+
+    func updateWindowAccess(_ access: WindowAccess) {
+        guard access != windowAccess else { return }
+        if access == .withheld || windowAccess == .withheld {
+            platformLog.notice("app [\(self.appLabel, privacy: .public)] \(access == .withheld ? "lists itself instead of its windows" : "stopped listing itself instead of its windows", privacy: .public)")
+        }
+        windowAccess = access
+        environment.reportWindowAccess(pid, access)
     }
 
     private func emitArrival(_ window: TrackedWindow, isNew: Bool, discoveredByReconcile: Bool) {
@@ -432,10 +449,10 @@ extension AppWorker {
         }
     }
 
-    /// Reconciles every 2 s while something is unresolved: failed reads, missing window
-    /// subscriptions, ordered-out windows or windows not yet on screen.
+    /// Reconciles every 2 s while something is unresolved: failed reads, withheld windows, missing
+    /// window subscriptions, ordered-out windows or windows not yet on screen.
     func updateReconcileTimer() {
-        let isDirty = hasFailedReads || windows.values.contains {
+        let isDirty = hasFailedReads || windowAccess == .withheld || windows.values.contains {
             !$0.isFullySubscribed || $0.isOrderedOut || $0.snapshot.level == nil
         }
         if !isDirty {
@@ -454,6 +471,7 @@ extension AppWorker {
         retryRegistrationIfNeeded()
         guard isRegistered, !environment.screenLock.isLocked else { return }
         reconcile()
+        guard windowAccess != .withheld else { return }
         environment.emit(.focusedWindowChanged(pid: pid, window: focusedWindowID))
     }
 
